@@ -5,6 +5,7 @@
 esphome:
   name: eltexplug
   friendly_name: EltexPlug
+  min_version: 2026.11.3
   # Уникальный суффикс из последних 3 байт MAC: имя станет вида eltexplug-4f2a1c,
   # mDNS/API/AP тоже получат его — один YAML годится для парка розеток.
   name_add_mac_suffix: true
@@ -36,6 +37,7 @@ captive_portal:
 # Локальный веб-интерфейс розетки
 web_server:
   version: 3
+  local: true
 
 # Источник времени — нужен для суточного счётчика энергии (total_daily_energy)
 time:
@@ -68,6 +70,8 @@ switch:
   - platform: gpio
     name: "Розетка"
     id: relay
+    web_server:
+      sorting_weight: -10
     pin: PA4
     restore_mode: RESTORE_DEFAULT_OFF
     on_turn_on:

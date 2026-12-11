@@ -18,13 +18,16 @@
 import argparse
 import ipaddress
 import os
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import device
@@ -40,6 +43,39 @@ def log(msg, prefix="*"):
 def die(msg):
     log(msg, "!")
     sys.exit(1)
+
+
+def build_firmware(profile, workdir):
+    if profile.get("image", "esphome_board") != "generic-rtl8720cf-2mb-992k":
+        die("--build поддерживает только плату generic-rtl8720cf-2mb-992k; укажите --fw")
+    uv = shutil.which("uv")
+    if not uv:
+        die("для --build нужен uv; для готового образа используйте --fw")
+
+    root = Path(__file__).resolve().parent
+    config = root / "eltexplug-ota.yaml"
+    if not config.is_file() or not (root / "secrets.yaml").is_file():
+        die("для --build нужны eltexplug-ota.yaml и заполненный secrets.yaml рядом со скриптом")
+
+    data_dir = Path(workdir) / "esphome"
+    env = {**os.environ, "ESPHOME_DATA_DIR": str(data_dir), "ESPHOME_BUILD_PATH": "build"}
+    env.pop("PLATFORMIO_BUILD_DIR", None)
+    log("проверяю свежий стабильный ESPHome и собираю прошивку")
+    try:
+        subprocess.run(
+            [uv, "run", "--no-project", "--python", "3.12", "--with", "esphome",
+             "--upgrade-package", "esphome", "esphome", "compile", str(config)],
+            cwd=root, env=env, check=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as e:
+        die(f"сборка ESPHome не удалась: {e}")
+
+    image = data_dir / "build/eltexplug/.pioenvs/eltexplug/image_firmware_is.0x00C000.bin"
+    if not image.is_file():
+        die(f"сборка не создала ожидаемый образ OTA: {image.name}")
+    serving = Path(workdir) / "firmware"
+    serving.mkdir()
+    return shutil.copy2(image, serving)
 
 
 # --------------------------------------------------------------------------
@@ -255,7 +291,7 @@ def main():
   1. Переведите розетку в режим настройки (долгое удержание кнопки — обычно
      ~5 с, до частого мигания индикатора) и найдите её точку доступа.
   2. Запустите:
-       sudo ./eltex_cutter.py --fw firmware.bin --ssid ДОМ --password СЕКРЕТ \\
+       ./eltex_cutter.py --build --ssid ДОМ --password СЕКРЕТ \\
                               --ap ELTEX-XXXX --host-ip 192.168.1.50
   3. Скрипт подключится к точке розетки, отправит настройки, затем попросит
      вернуть компьютер в домашнюю сеть и поднимет брокер + HTTP.
@@ -274,7 +310,10 @@ def main():
                     help="профиль устройства из profiles/ (см. --list-profiles)")
     ap.add_argument("--list-profiles", action="store_true",
                     help="показать доступные профили устройств и выйти")
-    ap.add_argument("--fw", help="файл образа прошивки для раздачи по HTTP")
+    image = ap.add_mutually_exclusive_group()
+    image.add_argument("--fw", help="файл образа прошивки для раздачи по HTTP")
+    image.add_argument("--build", action="store_true",
+                       help="собрать образ для ELTEX-SW-PLG01 на последнем стабильном ESPHome")
     ap.add_argument("--ssid", help="SSID домашней сети для розетки")
     ap.add_argument("--password", default="", help="пароль домашней сети")
     ap.add_argument("--host-ip", help="IP этого компьютера в домашней сети "
@@ -339,9 +378,17 @@ def main():
     if not args.skip_provision and not (args.ssid and args.host_ip):
         die("нужны --ssid и --host-ip (или --skip-provision). См. --help")
 
+    if args.build:
+        with tempfile.TemporaryDirectory(prefix="eltex-") as workdir:
+            flash(args, prof, device_ip, build_firmware(prof, workdir))
+    else:
+        flash(args, prof, device_ip, args.fw)
+
+
+def flash(args, prof, device_ip, firmware):
     fw_path = None
-    if args.fw:
-        fw_path = os.path.abspath(args.fw)
+    if firmware:
+        fw_path = os.path.abspath(firmware)
         if not os.path.isfile(fw_path):
             die(f"файл образа не найден: {fw_path}")
         if not imgcheck.report(fw_path, lambda m: print(m, flush=True), profile=prof) and not args.force:
